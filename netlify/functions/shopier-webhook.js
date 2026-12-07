@@ -1,4 +1,4 @@
-const crypto = require('crypto');
+ const crypto = require('crypto');
 
 const FB_URL = 'https://touchgame-a2433-default-rtdb.europe-west1.firebasedatabase.app';
 
@@ -39,14 +39,19 @@ exports.handler = async (event) => {
   }
 
   try {
-    const params = new URLSearchParams(event.body || '');
+    const rawBody = event.isBase64Encoded
+      ? Buffer.from(event.body || '', 'base64').toString('utf8')
+      : (event.body || '');
+
+    const params = new URLSearchParams(rawBody);
     const resB64 = params.get('res');
     const hash = params.get('hash');
 
-    const osbUser = process.env.SHOPIER_OSB_USER || '';
-    const osbPass = process.env.SHOPIER_OSB_PASS || '';
+    const osbUser = (process.env.SHOPIER_OSB_USER || '').trim();
+    const osbPass = (process.env.SHOPIER_OSB_PASS || '').trim();
 
     if (!resB64 || !hash || !osbUser || !osbPass) {
+      console.log('MISSING:', { hasRes: !!resB64, hasHash: !!hash, hasUser: !!osbUser, hasPass: !!osbPass, isB64: !!event.isBase64Encoded });
       return { statusCode: 400, body: 'missing parameters' };
     }
 
@@ -55,7 +60,8 @@ exports.handler = async (event) => {
       .update(resB64 + osbUser)
       .digest('hex');
 
-    if (expectedHash !== hash) {
+    if (expectedHash.toLowerCase() !== hash.toLowerCase()) {
+      console.log('HASH_MISMATCH');
       return { statusCode: 403, body: 'invalid hash' };
     }
 
@@ -64,12 +70,14 @@ exports.handler = async (event) => {
     const buyerEmail = (order.email || '').trim().toLowerCase();
 
     if (!orderId || !buyerEmail) {
+      console.log('MISSING_ORDER_INFO:', { orderId, buyerEmail });
       return { statusCode: 400, body: 'missing order info' };
     }
 
     const checkRes = await fetch(`${FB_URL}/processedOrders/${orderId}.json`);
     const alreadyDone = await checkRes.json();
     if (alreadyDone) {
+      console.log('ALREADY_PROCESSED:', orderId);
       return { statusCode: 200, body: 'success' };
     }
 
@@ -124,8 +132,10 @@ exports.handler = async (event) => {
       })
     });
 
+    console.log('SUCCESS:', orderId, buyerEmail, pkg);
     return { statusCode: 200, body: 'success' };
   } catch (err) {
+    console.log('ERROR:', err.message);
     return { statusCode: 500, body: 'error: ' + err.message };
   }
 };
