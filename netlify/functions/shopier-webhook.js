@@ -33,6 +33,29 @@ function detectPackage(order) {
   return { days: 7, keys: 1 };
 }
 
+function parseBody(rawBody, contentType) {
+  const ct = (contentType || '').toLowerCase();
+
+  if (ct.includes('application/json') || rawBody.trim().startsWith('{')) {
+    try {
+      const j = JSON.parse(rawBody);
+      return { res: j.res || null, hash: j.hash || null };
+    } catch (_) {}
+  }
+
+  if (ct.includes('multipart/form-data') || rawBody.includes('Content-Disposition: form-data')) {
+    const getField = (name) => {
+      const regex = new RegExp(`name=["']?${name}["']?[^\\r\\n]*\\r?\\n(?:[^\\r\\n]+\\r?\\n)*\\r?\\n([\\s\\S]*?)\\r?\\n--`, 'i');
+      const m = rawBody.match(regex);
+      return m ? m[1].trim() : null;
+    };
+    return { res: getField('res'), hash: getField('hash') };
+  }
+
+  const params = new URLSearchParams(rawBody);
+  return { res: params.get('res'), hash: params.get('hash') };
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== 'POST') {
     return { statusCode: 405, body: 'Method Not Allowed' };
@@ -43,15 +66,19 @@ exports.handler = async (event) => {
       ? Buffer.from(event.body || '', 'base64').toString('utf8')
       : (event.body || '');
 
-    const params = new URLSearchParams(rawBody);
-    const resB64 = params.get('res');
-    const hash = params.get('hash');
+    const contentType = event.headers['content-type'] || event.headers['Content-Type'] || '';
+    const { res: resB64, hash } = parseBody(rawBody, contentType);
 
     const osbUser = (process.env.SHOPIER_OSB_USER || '').trim();
     const osbPass = (process.env.SHOPIER_OSB_PASS || '').trim();
 
     if (!resB64 || !hash || !osbUser || !osbPass) {
-      console.log('MISSING:', { hasRes: !!resB64, hasHash: !!hash, hasUser: !!osbUser, hasPass: !!osbPass, isB64: !!event.isBase64Encoded });
+      console.log('MISSING:', {
+        hasRes: !!resB64,
+        hasHash: !!hash,
+        contentType,
+        preview: rawBody.slice(0, 200)
+      });
       return { statusCode: 400, body: 'missing parameters' };
     }
 
