@@ -1,0 +1,11 @@
+[build]
+  # Functions-only project: there is no frontend to build. The command just
+  # creates an empty publish folder so the function source isn't served as
+  # static files from the repository root.
+  command = "mkdir -p public"
+  publish = "public"
+  functions = "netlify/functions"
+
+[build.environment]
+  # The webhook relies on the global fetch API (Node 18+).
+  NODE_VERSION = "22"
