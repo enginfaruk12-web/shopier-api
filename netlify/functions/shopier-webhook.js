@@ -40,18 +40,19 @@ function detectPackage(order, configuredPlans){
   if(!currency||!Number.isFinite(amount)||amount<=0)return null;
   if(order.productcount!=null&&Number(order.productcount)!==1)return null;
   if(Array.isArray(order.chartdetails)&&(order.chartdetails.length!==1||Number(order.chartdetails[0].quantity??1)!==1))return null;
-  const item=Array.isArray(order.chartdetails)?order.chartdetails[0]:{};
+  const item=Array.isArray(order.chartdetails)?(order.chartdetails[0]||{}):{};
   const productId=String(order.productid??order.product_id??item.id??'');
   const titles=[order.productname,order.product_name,order.productName,order.title,item.title,item.name].filter(x=>typeof x==='string');
   const names=new Set(titles.flatMap(t=>[...t.matchAll(/\b(7|15|30|60)\s*(?:days?|günlük|gunluk)\b/giu)].map(x=>Number(x[1]))));
   if(names.size>1)return null;
-  const valid=plans.filter(p=>[7,15,30,60].includes(Number(p.days)));
+  const valid=plans.filter(p=>p&&[7,15,30,60].includes(Number(p.days)));
   const matches=valid.filter(p=>{
     const expected=Number(currency==='USD'?(p.priceUsd??DEFAULT_PLANS.find(q=>q.days===Number(p.days)).priceUsd):p.price);
     return Number.isFinite(expected)&&expected>0&&Math.round(expected*100)===Math.round(amount*100);
   });
   const idMatches=valid.filter(p=>productId&&productId===(String(currency==='USD'?p.shopierUsdProductId??'':p.shopierProductId??'')||productIdFromLink(currency==='USD'?p.shopierUsd:p.shopier)));
   const identified=idMatches.length?idMatches:names.size?valid.filter(p=>names.has(Number(p.days))):matches;
+  if(productId&&identified.length===1){const p=identified[0];const known=String(currency==='USD'?p.shopierUsdProductId??'':p.shopierProductId??'')||productIdFromLink(currency==='USD'?p.shopierUsd:p.shopier);if(known&&known!==productId)return null;}
   if(identified.length!==1||!matches.includes(identified[0])||(names.size&&!names.has(Number(identified[0].days))))return null;
   const days=Number(identified[0].days), keys=Number(identified[0].keys??DEFAULT_PLANS.find(p=>p.days===days).keys);
   if(!Number.isSafeInteger(keys)||keys<0||keys>100)return null;
@@ -63,10 +64,40 @@ function addDays(user,days,now){
   user.expiresAt=base+days*DAY_MS;user.days=Math.ceil((user.expiresAt-now)/DAY_MS);
   if(!user.banned){user.active=true;user.status='active';}
 }
-async function db(path,options={}){
-  const token=process.env.FIREBASE_DATABASE_AUTH;
-  const url=FB_URL+'/'+path+'.json'+(token?'?auth='+encodeURIComponent(token):'');
-  const response=await fetch(url,options);
+// Server-side authentication only. Never place a service key in the website or repository.
+let firebaseToken=null, firebaseTokenExpires=0, firebaseTokenRequest=null;
+async function firebaseAccess(force=false){
+  const raw=(process.env.FIREBASE_SERVICE_ACCOUNT_JSON||'').trim();
+  if(raw){
+    if(!force&&firebaseToken&&Date.now()<firebaseTokenExpires)return {token:firebaseToken};
+    if(!firebaseTokenRequest)firebaseTokenRequest=(async()=>{
+      const sa=JSON.parse(raw);
+      if(sa.project_id!=='touchgame-a2433'||!sa.client_email||!sa.private_key)throw Error('Invalid Firebase service account configuration');
+      const now=Math.floor(Date.now()/1000);
+      const header=Buffer.from(JSON.stringify({alg:'RS256',typ:'JWT'})).toString('base64url');
+      const payload=Buffer.from(JSON.stringify({iss:sa.client_email,scope:'https://www.googleapis.com/auth/firebase.database https://www.googleapis.com/auth/userinfo.email',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600})).toString('base64url');
+      const input=header+'.'+payload;
+      const assertion=input+'.'+crypto.sign('RSA-SHA256',Buffer.from(input),sa.private_key).toString('base64url');
+      const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion})});
+      const j=await r.json();
+      if(!r.ok||!j.access_token)throw Error('Firebase OAuth authorization failed');
+      firebaseToken=j.access_token;firebaseTokenExpires=Date.now()+Math.max(0,Number(j.expires_in||3600)-120)*1000;
+      return {token:firebaseToken};
+    })().finally(()=>{firebaseTokenRequest=null;});
+    return firebaseTokenRequest;
+  }
+  const secret=(process.env.FIREBASE_DB_SECRET||process.env.FIREBASE_DATABASE_AUTH||'').trim();
+  if(secret)return {secret};
+  throw Error('Firebase service credentials missing');
+}
+async function db(path,options={},retried=false){
+  const auth=await firebaseAccess(retried);
+  const url=new URL(FB_URL+'/'+path+'.json');
+  const headers={...(options.headers||{})};
+  if(auth.token)headers.Authorization='Bearer '+auth.token;
+  else url.searchParams.set('auth',auth.secret);
+  const response=await fetch(url.toString(),{...options,headers});
+  if(response.status===401&&auth.token&&!retried)return db(path,options,true);
   if(response.status===412)return {conflict:true};
   if(!response.ok)throw Error('Firebase HTTP '+response.status);
   return {data:await response.json(),etag:response.headers.get('ETag')};
@@ -170,3 +201,4 @@ exports.handler = async (event) => {
 };
 exports.detectPackage=detectPackage;
 exports.addDays=addDays;
+exports.firebaseAccess=firebaseAccess;
